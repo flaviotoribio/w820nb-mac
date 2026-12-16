@@ -1,0 +1,31 @@
+# Pushing a tag like v0.1.0 tests, builds and publishes a release with the app zip
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check the tag matches the version in the code
+        run: |
+          version=$(sed -n 's/.*current = "\(.*\)"/\1/p' Sources/W820NBPlusKit/Version.swift)
+          if [ "v$version" != "$GITHUB_REF_NAME" ]; then
+            echo "Tag $GITHUB_REF_NAME does not match version $version in Version.swift"
+            exit 1
+          fi
+
+      - name: Test and build
+        run: make release
+
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" build/release/*.zip build/release/checksums.txt --generate-notes
