@@ -9,11 +9,14 @@ A macOS menu bar app for the settings of the **Edifier W820NB Plus** headphones.
 
 Only the W820NB Plus is supported. The other W820NB models work differently. This is an independent project, not affiliated with Edifier.
 
+<img src="Support/Screenshots/menu.png" width="457" alt="The menu with the Mode Button submenu open">
+
 ## Install
 
 1. Download `W820NB-Plus-Settings-<version>.zip` from the [releases page](https://github.com/flaviotoribio/w820nb-plus-mac/releases), unzip it and move the app to Applications.
 2. Open it. The app is unsigned, so the first time go to System Settings → Privacy & Security and click Open Anyway.
 3. Allow Bluetooth access when asked.
+4. Optional: to open it at login, add it in System Settings → General → Login Items.
 
 The headphones must be connected to the Mac for audio. Runs on macOS 13 or later, on Apple silicon and Intel Macs.
 
