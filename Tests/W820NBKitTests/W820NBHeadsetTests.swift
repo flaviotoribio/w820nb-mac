@@ -76,6 +76,21 @@ struct W820NBHeadsetTests {
         #expect(transport.sent.count == 2)
     }
 
+    @Test func sendsOneRequestAtATime() async throws {
+        var held: Packet?
+        transport.responder = { packet in
+            if held == nil { held = packet; return nil }
+            return Packet(command: packet.command, payload: [0x01])
+        }
+        async let first = headset.gameMode()
+        async let second = headset.gameMode()
+        try await Task.sleep(for: .milliseconds(20))
+        #expect(transport.sent.count == 1)
+        transport.push(Packet(command: 0x08, payload: [0x00]))
+        #expect(try await first == false)
+        #expect(try await second == true)
+    }
+
     @Test func reportsPushedNoiseState() {
         var received: NoiseState?
         headset.onNoiseStateChange = { received = $0 }

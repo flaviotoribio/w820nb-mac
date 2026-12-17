@@ -25,13 +25,19 @@ public struct Packet: Equatable, Sendable {
     }
 }
 
-/// Reassembles notification chunks into packets, dropping corrupt frames
+/// Reassembles notification chunks into packets, dropping corrupt and stalled frames
 public struct PacketReader {
+    // A frame that stops arriving halfway is dropped after this pause
+    static let staleAfter: TimeInterval = 5
+
     private var buffer: [UInt8] = []
+    private var lastFeed = Date.distantPast
 
     public init() {}
 
-    public mutating func feed(_ data: Data) -> [Packet] {
+    public mutating func feed(_ data: Data, at now: Date = Date()) -> [Packet] {
+        if now.timeIntervalSince(lastFeed) > Self.staleAfter { buffer.removeAll() }
+        lastFeed = now
         buffer += data
         var packets: [Packet] = []
         while let header = buffer.first {

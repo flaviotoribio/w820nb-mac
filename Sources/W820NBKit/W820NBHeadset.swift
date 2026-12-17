@@ -54,6 +54,7 @@ public final class W820NBHeadset {
     private let attempts: Int
     private var reader = PacketReader()
     private var pending: [PendingRequest] = []
+    private var lastRequest: Task<Void, Never>?
 
     public init(transport: PacketTransport, timeout: Duration = .seconds(3), attempts: Int = 2) {
         self.transport = transport
@@ -201,7 +202,23 @@ public final class W820NBHeadset {
         return state
     }
 
+    /// Call on every new connection so half-received frames from the old one are dropped
+    public func reset() {
+        reader = PacketReader()
+    }
+
+    /// One request at a time, replies carry no request id so overlapping ones could swap answers
     func request(_ command: UInt8, _ payload: [UInt8] = []) async throws -> [UInt8] {
+        let previous = lastRequest
+        let task = Task { () async throws -> [UInt8] in
+            await previous?.value
+            return try await self.attempt(command, payload)
+        }
+        lastRequest = Task { _ = try? await task.value }
+        return try await task.value
+    }
+
+    private func attempt(_ command: UInt8, _ payload: [UInt8]) async throws -> [UInt8] {
         let packet = Packet(command: command, payload: payload)
         for attempt in 1...attempts {
             do {

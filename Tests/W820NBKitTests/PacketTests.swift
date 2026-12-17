@@ -37,6 +37,14 @@ struct PacketTests {
         #expect(reader.feed(Data([0x00, 0x12] + corrupt + valid)) == [Packet(command: 0xD0, payload: [0x49])])
     }
 
+    @Test func dropsStalledPartialFrame() {
+        var reader = PacketReader()
+        let start = Date()
+        #expect(reader.feed(Data([0xBB, 0x03, 0xCC]), at: start).isEmpty)
+        let next = start.addingTimeInterval(PacketReader.staleAfter + 1)
+        #expect(reader.feed(Data([0xBB, 0x02, 0xD0, 0x49, 0x21, 0xEF]), at: next) == [Packet(command: 0xD0, payload: [0x49])])
+    }
+
     // Read from a W820NB Classic
     @Test func decodesClassicReplies() {
         var reader = PacketReader()

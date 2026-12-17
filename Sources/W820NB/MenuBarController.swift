@@ -15,6 +15,22 @@ final class MenuBarController: NSObject, NSMenuDelegate {
     private var isMenuOpen = false
     private var needsRender = false
     private var commandPort: MessagePort?
+    /// Changes the user made that the headset has not confirmed yet
+    private var unconfirmedChanges = 0
+    /// Refresh the built items from the current status
+    private var updaters: [() -> Void] = []
+    private var layout: Layout?
+
+    /// What decides which items exist, anything else is updated in place
+    private struct Layout: Equatable {
+        var features: Features?
+        var hasName: Bool
+        var hasError: Bool
+    }
+
+    private var currentLayout: Layout {
+        Layout(features: status?.features, hasName: status?.name != nil, hasError: lastError != nil)
+    }
 
     private var restoreAllOnConnect: Bool {
         get { UserDefaults.standard.bool(forKey: Self.autoRestoreKey) }
@@ -45,7 +61,8 @@ final class MenuBarController: NSObject, NSMenuDelegate {
 
     private func linkStateChanged(_ state: W820NBBluetoothLink.State) {
         if state == .ready {
-            perform { headset in
+            headset.reset()
+            perform(expect: nil) { headset in
                 guard self.restoreAllOnConnect, try await headset.features().modeButton,
                       try await headset.buttonModes() != .all else { return }
                 try await headset.setButtonModes(.all)
@@ -60,12 +77,29 @@ final class MenuBarController: NSObject, NSMenuDelegate {
         if link.state == .ready { perform() }
     }
 
-    /// Runs an operation, then re-reads the whole status so the menu shows what the headset reports
-    private func perform(_ operation: @escaping (W820NBHeadset) async throws -> Void = { _ in }) {
+    /// Shows `expect` right away, runs the operation, then re-reads the status so the menu shows what the headset reports
+    private func perform(expect: ((inout HeadsetStatus) -> Void)? = nil,
+                         _ operation: @escaping (W820NBHeadset) async throws -> Void = { _ in }) {
+        let before = status
+        if let expect, status != nil {
+            expect(&status!)
+            unconfirmedChanges += 1
+            setNeedsRender()
+        }
         Task {
+            defer { if expect != nil { unconfirmedChanges -= 1 } }
             do {
                 try await operation(headset)
-                status = try await headset.status()
+            } catch {
+                if expect != nil { status = before }
+                lastError = "Headset did not respond"
+                setNeedsRender()
+                return
+            }
+            do {
+                let read = try await headset.status()
+                // A read that started before a newer change would show the old value again
+                if unconfirmedChanges <= (expect == nil ? 0 : 1) { status = read }
                 lastError = nil
             } catch {
                 lastError = "Headset did not respond"
@@ -76,7 +110,6 @@ final class MenuBarController: NSObject, NSMenuDelegate {
 
     // MARK: Menu
 
-    // Rebuilding an open NSMenu resizes it badly, so changes wait until it closes
     func menuWillOpen(_ menu: NSMenu) {
         isMenuOpen = true
     }
@@ -87,49 +120,68 @@ final class MenuBarController: NSObject, NSMenuDelegate {
         refresh()
     }
 
+    // Adding or removing items of an open NSMenu resizes it badly, so that waits until it closes
     private func setNeedsRender() {
-        if isMenuOpen { needsRender = true } else { render() }
+        if currentLayout == layout {
+            update()
+        } else if isMenuOpen {
+            needsRender = true
+            update()
+        } else {
+            render()
+        }
+    }
+
+    private func update() {
+        statusItem.button?.appearsDisabled = status == nil
+        updaters.forEach { $0() }
     }
 
     private func render() {
         needsRender = false
-        statusItem.button?.appearsDisabled = status == nil
+        layout = currentLayout
+        updaters = []
         menu.removeAllItems()
-        menu.addItem(disabledItem(headerText))
-        if let name = status?.name { menu.addItem(disabledItem("Name: \(name)")) }
-        if let lastError { menu.addItem(disabledItem(lastError)) }
+        menu.addItem(textItem { [unowned self] in headerText })
+        if status?.name != nil { menu.addItem(textItem { [unowned self] in "Name: \(status?.name ?? "")" }) }
+        if lastError != nil { menu.addItem(textItem { [unowned self] in lastError ?? "" }) }
 
-        if let status {
-            let features = status.features
+        if let features = status?.features {
             menu.addItem(.separator())
-            addNoiseItems(status)
-            menu.addItem(submenuItem("Mode Button", enabled: features.modeButton, items: buttonModeItems(status)))
+            addNoiseItems(features)
+            menu.addItem(submenuItem("Mode Button", enabled: features.modeButton, items: buttonModeItems()))
             menu.addItem(submenuItem("Equalizer", enabled: features.eq, items: EQPreset.allCases.map { preset in
-                item(preset.title, checked: status.eqPreset == preset) { try await $0.setEQPreset(preset) }
+                item(preset.title, isOn: { $0.eqPreset == preset }, expect: { $0.eqPreset = preset }) {
+                    try await $0.setEQPreset(preset)
+                }
             }))
-            let enableGameMode = status.gameMode != true
-            let gameMode = item("Game Mode", checked: !enableGameMode) { try await $0.setGameMode(enableGameMode) }
+            let gameMode = item("Game Mode", isOn: { $0.gameMode == true }, expect: { $0.gameMode?.toggle() }) {
+                [unowned self] headset in try await headset.setGameMode(status?.gameMode == true)
+            }
             gameMode.isEnabled = features.gameMode
             menu.addItem(gameMode)
             menu.addItem(submenuItem("Voice Prompt Volume", enabled: features.promptVolume, items: PromptVolume.range.map { volume in
-                item("\(volume)", checked: status.promptVolume == volume) { try await $0.setPromptVolume(volume) }
+                item("\(volume)", isOn: { $0.promptVolume == volume }, expect: { $0.promptVolume = volume }) {
+                    try await $0.setPromptVolume(volume)
+                }
             }))
             menu.addItem(submenuItem("Auto Shutdown", enabled: !features.shutdownTimerPresets.isEmpty,
-                                     items: shutdownTimerItems(status)))
+                                     items: shutdownTimerItems(features)))
         }
 
         menu.addItem(.separator())
         // macOS gives Quit an icon, so the items next to it need one to stay aligned
-        if let status {
-            let rename = actionItem("Rename…") { [weak self] in self?.showRenameDialog(status) }
+        if let features = status?.features {
+            let rename = actionItem("Rename…") { [weak self] in self?.showRenameDialog() }
             rename.image = NSImage(systemSymbolName: "pencil", accessibilityDescription: nil)
-            rename.isEnabled = status.features.maxNameLength != nil
+            rename.isEnabled = features.maxNameLength != nil
             menu.addItem(rename)
         }
         let reconnect = actionItem("Reconnect") { [weak self] in self?.link.reconnect() }
         reconnect.image = NSImage(systemSymbolName: "arrow.clockwise", accessibilityDescription: nil)
         menu.addItem(reconnect)
         menu.addItem(NSMenuItem(title: "Quit", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q"))
+        update()
     }
 
     private var headerText: String {
@@ -146,42 +198,59 @@ final class MenuBarController: NSObject, NSMenuDelegate {
         }
     }
 
-    private func addNoiseItems(_ status: HeadsetStatus) {
+    private func addNoiseItems(_ features: Features) {
         for mode in NoiseMode.allCases {
-            let entry = item(mode.title, checked: status.noise?.mode == mode) { try await $0.setNoiseMode(mode) }
-            entry.isEnabled = status.features.noiseModes.contains(mode)
+            let entry = item(mode.title, isOn: { $0.noise?.mode == mode }, expect: { status in status.noise = status.noise.map { NoiseState(mode: mode, ambientLevel: $0.ambientLevel) } }) {
+                try await $0.setNoiseMode(mode)
+            }
+            entry.isEnabled = features.noiseModes.contains(mode)
             menu.addItem(entry)
         }
-        menu.addItem(submenuItem("Ambient Level", enabled: status.features.ambientLevel, items: NoiseState.ambientLevels.map { level in
+        menu.addItem(submenuItem("Ambient Level", enabled: features.ambientLevel, items: NoiseState.ambientLevels.map { level in
             let title = level > 0 ? "+\(level)" : "\(level)"
-            return item(title, checked: status.noise?.ambientLevel == level) { try await $0.setAmbientLevel(level) }
+            return item(title, isOn: { $0.noise?.ambientLevel == level },
+                        expect: { $0.noise = NoiseState(mode: .ambientSound, ambientLevel: level) }) {
+                try await $0.setAmbientLevel(level)
+            }
         }))
         menu.addItem(.separator())
     }
 
-    private func buttonModeItems(_ status: HeadsetStatus) -> [NSMenuItem] {
-        guard let current = status.buttonModes else { return [] }
+    private func buttonModeItems() -> [NSMenuItem] {
         var items = NoiseMode.allCases.map { mode in
-            let toggled = current.symmetricDifference(ButtonModes(mode))
-            let entry = item(mode.title, checked: current.contains(ButtonModes(mode))) {
-                try await $0.setButtonModes(toggled)
+            let bit = ButtonModes(mode)
+            let entry = item(mode.title, isOn: { $0.buttonModes?.contains(bit) == true },
+                             expect: { $0.buttonModes?.formSymmetricDifference(bit) }) { [unowned self] headset in
+                try await headset.setButtonModes(status?.buttonModes ?? .all)
             }
-            entry.isEnabled = toggled.isValid
+            // At least two modes must stay on
+            updaters.append { [unowned self] in
+                entry.isEnabled = status?.buttonModes?.symmetricDifference(bit).isValid == true
+            }
             return entry
         }
         items.append(.separator())
-        items.append(item("Enable All Three", checked: false) { try await $0.setButtonModes(.all) })
-        items.append(actionItem("Restore All Three on Connect", checked: restoreAllOnConnect) { [weak self] in
+        items.append(item("Enable All Three", isOn: { _ in false }, expect: { $0.buttonModes = .all }) {
+            try await $0.setButtonModes(.all)
+        })
+        let restore = actionItem("Restore All Three on Connect") { [weak self] in
             guard let self else { return }
             restoreAllOnConnect.toggle()
-            if restoreAllOnConnect { perform { try await $0.setButtonModes(.all) } } else { setNeedsRender() }
-        })
+            if restoreAllOnConnect {
+                perform(expect: { $0.buttonModes = .all }) { try await $0.setButtonModes(.all) }
+            } else {
+                setNeedsRender()
+            }
+        }
+        updaters.append { [unowned self] in restore.state = restoreAllOnConnect ? .on : .off }
+        items.append(restore)
         return items
     }
 
-    private func shutdownTimerItems(_ status: HeadsetStatus) -> [NSMenuItem] {
-        ([0] + status.features.shutdownTimerPresets).map { minutes in
-            item(Self.durationTitle(minutes), checked: status.shutdownTimer == minutes) {
+    private func shutdownTimerItems(_ features: Features) -> [NSMenuItem] {
+        ([0] + features.shutdownTimerPresets).map { minutes in
+            item(Self.durationTitle(minutes), isOn: { $0.shutdownTimer == minutes },
+                 expect: { $0.shutdownTimer = minutes }) {
                 try await $0.setShutdownTimer(minutes: minutes)
             }
         }
@@ -196,9 +265,9 @@ final class MenuBarController: NSObject, NSMenuDelegate {
         }
     }
 
-    private func showRenameDialog(_ status: HeadsetStatus) {
-        guard let maxLength = status.features.maxNameLength else { return }
-        let field = NSTextField(string: status.name ?? "")
+    private func showRenameDialog() {
+        guard let maxLength = status?.features.maxNameLength else { return }
+        let field = NSTextField(string: status?.name ?? "")
         field.frame = NSRect(x: 0, y: 0, width: 260, height: 24)
         field.formatter = MaxLengthFormatter(maxBytes: maxLength)
         let alert = NSAlert()
@@ -212,7 +281,7 @@ final class MenuBarController: NSObject, NSMenuDelegate {
         guard alert.runModal() == .alertFirstButtonReturn else { return }
 
         let name = field.stringValue.trimmingCharacters(in: .whitespaces)
-        guard !name.isEmpty, name != status.name else { return }
+        guard !name.isEmpty, name != status?.name else { return }
         // No status read afterwards, the headphones restart and reconnect on their own
         Task {
             do {
@@ -226,19 +295,23 @@ final class MenuBarController: NSObject, NSMenuDelegate {
 
     // MARK: Item builders
 
-    private func item(_ title: String, checked: Bool, _ operation: @escaping (W820NBHeadset) async throws -> Void) -> NSMenuItem {
-        actionItem(title, checked: checked) { [weak self] in self?.perform(operation) }
-    }
-
-    private func actionItem(_ title: String, checked: Bool = false, _ action: @escaping () -> Void) -> NSMenuItem {
-        let item = ClosureMenuItem(title: title, action: action)
-        item.state = checked ? .on : .off
+    /// A setting whose checkmark follows the status, `expect` is what the change will look like once applied
+    private func item(_ title: String, isOn: @escaping (HeadsetStatus) -> Bool,
+                      expect: @escaping (inout HeadsetStatus) -> Void,
+                      _ operation: @escaping (W820NBHeadset) async throws -> Void) -> NSMenuItem {
+        let item = actionItem(title) { [weak self] in self?.perform(expect: expect, operation) }
+        updaters.append { [unowned self] in item.state = status.map(isOn) == true ? .on : .off }
         return item
     }
 
-    private func disabledItem(_ title: String) -> NSMenuItem {
-        let item = NSMenuItem(title: title, action: nil, keyEquivalent: "")
+    private func actionItem(_ title: String, _ action: @escaping () -> Void) -> NSMenuItem {
+        ClosureMenuItem(title: title, action: action)
+    }
+
+    private func textItem(_ title: @escaping () -> String) -> NSMenuItem {
+        let item = NSMenuItem(title: "", action: nil, keyEquivalent: "")
         item.isEnabled = false
+        updaters.append { item.title = title() }
         return item
     }
 
