@@ -180,6 +180,9 @@ final class MenuBarController: NSObject, NSMenuDelegate {
         let reconnect = actionItem("Reconnect") { [weak self] in self?.link.reconnect() }
         reconnect.image = NSImage(systemSymbolName: "arrow.clockwise", accessibilityDescription: nil)
         menu.addItem(reconnect)
+        let about = actionItem("About") { [weak self] in self?.showAbout() }
+        about.image = NSImage(systemSymbolName: "info.circle", accessibilityDescription: nil)
+        menu.addItem(about)
         menu.addItem(NSMenuItem(title: "Quit", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q"))
         update()
     }
@@ -263,6 +266,25 @@ final class MenuBarController: NSObject, NSMenuDelegate {
         case let m where m % 60 == 0: "\(m / 60) hours"
         default: "\(minutes) minutes"
         }
+    }
+
+    private func showAbout() {
+        let link = "https://github.com/flaviotoribio/w820nb-mac"
+        let style = NSMutableParagraphStyle()
+        style.alignment = .center
+        let font = NSFont.systemFont(ofSize: NSFont.smallSystemFontSize)
+        let credits = NSMutableAttributedString(string: "Made by Flavio Toribio\n",
+                                                attributes: [.font: font, .paragraphStyle: style])
+        credits.append(NSAttributedString(string: "github.com/flaviotoribio/w820nb-mac",
+                                          attributes: [.font: font, .paragraphStyle: style, .link: link]))
+        NSApp.activate(ignoringOtherApps: true)
+        NSApp.orderFrontStandardAboutPanel(options: [
+            .applicationName: "W820NB Settings",
+            .applicationVersion: Version.current,
+            // Hides the build number, it is the same as the version
+            .version: "",
+            .credits: credits,
+        ])
     }
 
     private func showRenameDialog() {
