@@ -16,7 +16,7 @@ jobs:
 
       - name: Check the tag matches the version in the code
         run: |
-          version=$(sed -n 's/.*current = "\(.*\)"/\1/p' Sources/W820NBPlusKit/Version.swift)
+          version=$(sed -n 's/.*current = "\(.*\)"/\1/p' Sources/W820NBKit/Version.swift)
           if [ "v$version" != "$GITHUB_REF_NAME" ]; then
             echo "Tag $GITHUB_REF_NAME does not match version $version in Version.swift"
             exit 1

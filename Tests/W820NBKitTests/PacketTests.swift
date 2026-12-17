@@ -1,6 +1,6 @@
 import Foundation
 import Testing
-@testable import W820NBPlusKit
+@testable import W820NBKit
 
 struct PacketTests {
     @Test func encodesRequestsCapturedFromTheHeadset() {

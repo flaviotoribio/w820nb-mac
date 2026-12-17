@@ -2,10 +2,10 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-    <key>CFBundleName</key><string>W820NB Plus Settings</string>
-    <key>CFBundleDisplayName</key><string>W820NB Plus Settings</string>
-    <key>CFBundleIdentifier</key><string>io.github.flaviotoribio.w820nb-plus-settings</string>
-    <key>CFBundleExecutable</key><string>W820NBPlus</string>
+    <key>CFBundleName</key><string>W820NB Settings</string>
+    <key>CFBundleDisplayName</key><string>W820NB Settings</string>
+    <key>CFBundleIdentifier</key><string>io.github.flaviotoribio.w820nb-settings</string>
+    <key>CFBundleExecutable</key><string>W820NB</string>
     <key>CFBundleIconFile</key><string>AppIcon</string>
     <key>CFBundlePackageType</key><string>APPL</string>
     <key>CFBundleShortVersionString</key><string>0.0.0</string>
@@ -15,6 +15,6 @@
     <key>LSUIElement</key><true/>
     <key>NSHighResolutionCapable</key><true/>
     <key>NSPrincipalClass</key><string>NSApplication</string>
-    <key>NSBluetoothAlwaysUsageDescription</key><string>Used to change the settings of your Edifier W820NB Plus.</string>
+    <key>NSBluetoothAlwaysUsageDescription</key><string>Used to change the settings of your Edifier W820NB headphones.</string>
 </dict>
 </plist>

@@ -69,11 +69,24 @@ public enum PromptVolume {
     public static let range = 0...15
 }
 
+public enum ShutdownTimer {
+    public static let range = 1...180
+}
+
+/// Nil fields are features the headset does not support
 public struct HeadsetStatus: Equatable, Sendable {
-    public var batteryPercent: Int
-    public var noise: NoiseState
-    public var buttonModes: ButtonModes
-    public var eqPreset: EQPreset
-    public var gameMode: Bool
-    public var promptVolume: Int
+    public var features: Features
+    public var name: String?
+    public var batteryPercent: Int?
+    public var noise: NoiseState?
+    public var buttonModes: ButtonModes?
+    public var eqPreset: EQPreset?
+    public var gameMode: Bool?
+    public var promptVolume: Int?
+    /// Minutes, 0 when off
+    public var shutdownTimer: Int?
+
+    public init(features: Features) {
+        self.features = features
+    }
 }

@@ -1,5 +1,5 @@
 import Testing
-@testable import W820NBPlusKit
+@testable import W820NBKit
 
 struct SettingsTests {
     @Test func decodesNoiseState() {

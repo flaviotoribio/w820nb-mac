@@ -15,7 +15,7 @@ public enum HeadsetError: Error, Equatable {
 
 /// Typed settings API on top of any PacketTransport
 @MainActor
-public final class W820NBPlusHeadset {
+public final class W820NBHeadset {
     enum Opcode {
         static let promptVolumeQuery: UInt8 = 0x05
         static let promptVolumeSet: UInt8 = 0x06
@@ -23,9 +23,17 @@ public final class W820NBPlusHeadset {
         static let gameModeSet: UInt8 = 0x09
         static let noiseSet: UInt8 = 0xC1
         static let eqSet: UInt8 = 0xC4
+        static let firmware: UInt8 = 0xC6
+        static let mac: UInt8 = 0xC8
+        static let nameQuery: UInt8 = 0xC9
+        static let nameSet: UInt8 = 0xCA
         static let noiseQuery: UInt8 = 0xCC
         static let battery: UInt8 = 0xD0
+        static let shutdownTimerSet: UInt8 = 0xD1
+        static let shutdownTimerCancel: UInt8 = 0xD2
+        static let shutdownTimerQuery: UInt8 = 0xD3
         static let eqQuery: UInt8 = 0xD5
+        static let features: UInt8 = 0xD8
         static let controlQuery: UInt8 = 0xF0
         static let controlSet: UInt8 = 0xF1
     }
@@ -56,15 +64,64 @@ public final class W820NBPlusHeadset {
 
     // MARK: Settings
 
+    /// Only reads what the headset reports as supported
     public func status() async throws -> HeadsetStatus {
-        HeadsetStatus(
-            batteryPercent: try await batteryPercent(),
-            noise: try await noiseState(),
-            buttonModes: try await buttonModes(),
-            eqPreset: try await eqPreset(),
-            gameMode: try await gameMode(),
-            promptVolume: try await promptVolume()
-        )
+        let features = (try? await features()) ?? .fallback
+        var status = HeadsetStatus(features: features)
+        if features.name { status.name = try await name() }
+        if features.battery { status.batteryPercent = try await batteryPercent() }
+        if !features.noiseModes.isEmpty { status.noise = try await noiseState() }
+        if features.modeButton { status.buttonModes = try await buttonModes() }
+        if features.eq { status.eqPreset = try await eqPreset() }
+        if features.gameMode { status.gameMode = try await gameMode() }
+        if features.promptVolume { status.promptVolume = try await promptVolume() }
+        if !features.shutdownTimerPresets.isEmpty { status.shutdownTimer = try await shutdownTimer() }
+        return status
+    }
+
+    public func features() async throws -> Features {
+        Features(payload: try await request(Opcode.features))
+    }
+
+    public func name() async throws -> String {
+        let bytes = try await request(Opcode.nameQuery).filter { $0 != 0 }
+        guard let name = String(bytes: bytes, encoding: .utf8) else { throw HeadsetError.invalidResponse }
+        return name
+    }
+
+    /// The headset restarts to apply the new name
+    public func rename(_ name: String, maxLength: Int) async throws {
+        let bytes = Array(name.utf8)
+        guard !name.trimmingCharacters(in: .whitespaces).isEmpty, bytes.count <= maxLength else {
+            throw HeadsetError.invalidValue
+        }
+        guard try await request(Opcode.nameSet, bytes) != [0] else { throw HeadsetError.rejected }
+    }
+
+    public func firmwareVersion() async throws -> String {
+        try await request(Opcode.firmware).map(String.init).joined(separator: ".")
+    }
+
+    public func macAddress() async throws -> String {
+        let bytes = try await request(Opcode.mac)
+        guard bytes.count == 6 else { throw HeadsetError.invalidResponse }
+        return bytes.map { String(format: "%02X", $0) }.joined(separator: ":")
+    }
+
+    /// Minutes until the headset turns off, 0 when the timer is off
+    public func shutdownTimer() async throws -> Int {
+        let payload = try await request(Opcode.shutdownTimerQuery)
+        return payload.count > 1 ? Int(payload[0]) << 8 | Int(payload[1]) : 0
+    }
+
+    /// 0 turns the timer off
+    public func setShutdownTimer(minutes: Int) async throws {
+        if minutes == 0 {
+            _ = try await request(Opcode.shutdownTimerCancel)
+            return
+        }
+        guard ShutdownTimer.range.contains(minutes) else { throw HeadsetError.invalidValue }
+        _ = try await request(Opcode.shutdownTimerSet, [UInt8(minutes >> 8), UInt8(minutes & 0xFF)])
     }
 
     public func batteryPercent() async throws -> Int {

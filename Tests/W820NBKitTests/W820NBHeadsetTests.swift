@@ -1,6 +1,6 @@
 import Foundation
 import Testing
-@testable import W820NBPlusKit
+@testable import W820NBKit
 
 @MainActor
 private final class FakeTransport: PacketTransport {
@@ -22,12 +22,12 @@ private final class FakeTransport: PacketTransport {
 }
 
 @MainActor
-struct W820NBPlusHeadsetTests {
+struct W820NBHeadsetTests {
     private let transport = FakeTransport()
-    private let headset: W820NBPlusHeadset
+    private let headset: W820NBHeadset
 
     init() {
-        headset = W820NBPlusHeadset(transport: transport, timeout: .milliseconds(50))
+        headset = W820NBHeadset(transport: transport, timeout: .milliseconds(50))
     }
 
     private func echo(_ packet: Packet) -> Packet { packet }
@@ -85,13 +85,56 @@ struct W820NBPlusHeadsetTests {
 
     @Test func readsFullStatus() async throws {
         let replies: [UInt8: [UInt8]] = [
-            0xD0: [0x49], 0xCC: [0x01, 0x06], 0xF0: [0x0A, 0x07], 0xD5: [0x02], 0x08: [0x01], 0x05: [0x07],
+            0xD8: FeaturesTests.plusReport, 0xC9: Array("EDIFIER W820NB Plus".utf8), 0xD0: [0x49],
+            0xCC: [0x01, 0x06], 0xF0: [0x0A, 0x07], 0xD5: [0x02], 0x08: [0x01], 0x05: [0x07], 0xD3: [0x00, 0x1E],
+        ]
+        transport.responder = { Packet(command: $0.command, payload: replies[$0.command] ?? []) }
+        var expected = HeadsetStatus(features: .fallback)
+        expected.name = "EDIFIER W820NB Plus"
+        expected.batteryPercent = 73
+        expected.noise = NoiseState(mode: .off, ambientLevel: 0)
+        expected.buttonModes = .all
+        expected.eqPreset = .classical
+        expected.gameMode = true
+        expected.promptVolume = 7
+        expected.shutdownTimer = 30
+        #expect(try await headset.status() == expected)
+    }
+
+    @Test func skipsUnsupportedFeatures() async throws {
+        let replies: [UInt8: [UInt8]] = [
+            0xD8: FeaturesTests.w820nbReport, 0xC9: Array("EDIFIER W820NB".utf8), 0xD0: [0x40],
+            0xCC: [0x02, 0x06], 0x08: [0x00], 0x05: [0x07],
         ]
         transport.responder = { Packet(command: $0.command, payload: replies[$0.command] ?? []) }
         let status = try await headset.status()
-        #expect(status == HeadsetStatus(
-            batteryPercent: 73, noise: NoiseState(mode: .off, ambientLevel: 0), buttonModes: .all,
-            eqPreset: .classical, gameMode: true, promptVolume: 7
-        ))
+        #expect(status.buttonModes == nil && status.eqPreset == nil && status.shutdownTimer == nil)
+        #expect(Set(transport.sent.map(\.command)) == Set(replies.keys))
+    }
+
+    @Test func renames() async throws {
+        transport.responder = { Packet(command: $0.command, payload: [0x01]) }
+        try await headset.rename("My W820", maxLength: 30)
+        #expect(transport.sent == [Packet(command: 0xCA, payload: Array("My W820".utf8))])
+    }
+
+    @Test func refusesTooLongOrEmptyName() async {
+        await #expect(throws: HeadsetError.invalidValue) { try await headset.rename(String(repeating: "a", count: 25), maxLength: 24) }
+        await #expect(throws: HeadsetError.invalidValue) { try await headset.rename("  ", maxLength: 24) }
+        #expect(transport.sent.isEmpty)
+    }
+
+    @Test func setsAndCancelsShutdownTimer() async throws {
+        transport.responder = { Packet(command: $0.command, payload: [0x01]) }
+        try await headset.setShutdownTimer(minutes: 180)
+        try await headset.setShutdownTimer(minutes: 0)
+        #expect(transport.sent == [Packet(command: 0xD1, payload: [0x00, 0xB4]), Packet(command: 0xD2)])
+    }
+
+    @Test func readsFirmwareAndMac() async throws {
+        let replies: [UInt8: [UInt8]] = [0xC6: [1, 0, 2], 0xC8: [0x0C, 0xAE, 0xBD, 0xBC, 0x8F, 0xA2]]
+        transport.responder = { Packet(command: $0.command, payload: replies[$0.command] ?? []) }
+        #expect(try await headset.firmwareVersion() == "1.0.2")
+        #expect(try await headset.macAddress() == "0C:AE:BD:BC:8F:A2")
     }
 }
