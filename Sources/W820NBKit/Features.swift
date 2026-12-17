@@ -22,8 +22,8 @@ public struct Features: Equatable, Sendable {
 
         switch byte(0) & 0x0F {
         case 1: noiseModes = [.noiseCancellation, .ambientSound]
-        case 3: (noiseModes, ambientLevel) = ([.noiseCancellation, .ambientSound], true)
-        case 12, 13: (noiseModes, ambientLevel) = (NoiseMode.allCases, true)
+        // Edifier Connect hides off for type 3, but those headsets accept it
+        case 3, 12, 13: (noiseModes, ambientLevel) = (NoiseMode.allCases, true)
         default: break
         }
         battery = byte(1) != 0
