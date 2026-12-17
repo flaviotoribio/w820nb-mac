@@ -202,9 +202,14 @@ public final class W820NBHeadset {
         return state
     }
 
-    /// Call on every new connection so half-received frames from the old one are dropped
-    public func reset() {
-        reader = PacketReader()
+    /// Lets the link check which headset answered, on every new connection
+    public func identify(_ link: W820NBBluetoothLink) {
+        link.readMACAddress = { [weak self] in
+            guard let self else { return nil }
+            // Drops half-received frames from the old connection
+            reader = PacketReader()
+            return try? await macAddress()
+        }
     }
 
     /// One request at a time, replies carry no request id so overlapping ones could swap answers

@@ -55,6 +55,7 @@ enum CLI {
 
         let link = W820NBBluetoothLink()
         let headset = W820NBHeadset(transport: link)
+        headset.identify(link)
         Task {
             try? await Task.sleep(for: connectTimeout)
             exit(message: "error: headphones not found (are they connected to this Mac for audio?)", code: 2)

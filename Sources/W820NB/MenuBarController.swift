@@ -47,6 +47,7 @@ final class MenuBarController: NSObject, NSMenuDelegate {
         statusItem.menu = menu
 
         link.onStateChange = { [weak self] state in self?.linkStateChanged(state) }
+        headset.identify(link)
         headset.onNoiseStateChange = { [weak self] noise in
             self?.status?.noise = noise
             self?.setNeedsRender()
@@ -61,7 +62,6 @@ final class MenuBarController: NSObject, NSMenuDelegate {
 
     private func linkStateChanged(_ state: W820NBBluetoothLink.State) {
         if state == .ready {
-            headset.reset()
             perform(expect: nil) { headset in
                 guard self.restoreAllOnConnect, try await headset.features().modeButton,
                       try await headset.buttonModes() != .all else { return }
