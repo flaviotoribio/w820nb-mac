@@ -14,6 +14,7 @@ final class MenuBarController: NSObject, NSMenuDelegate {
     private var lastError: String?
     private var isMenuOpen = false
     private var needsRender = false
+    private var commandPort: MessagePort?
 
     private var restoreAllOnConnect: Bool {
         get { UserDefaults.standard.bool(forKey: Self.autoRestoreKey) }
@@ -37,6 +38,7 @@ final class MenuBarController: NSObject, NSMenuDelegate {
         Timer.scheduledTimer(withTimeInterval: Self.refreshInterval, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated { self?.refresh() }
         }
+        commandPort = CLI.serve(link: link, headset: headset) { [weak self] in self?.refresh() }
         link.start()
         render()
     }

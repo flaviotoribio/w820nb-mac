@@ -1,10 +1,21 @@
 import AppKit
 import W820NBKit
 
-/// Run through `open --args` so the app bundle's Bluetooth permission applies
+/// Run through `open --args` so the app bundle's Bluetooth permission applies.
+/// When the menu bar app is open, commands run through its connection
 @MainActor
 enum CLI {
     typealias Action = (W820NBHeadset, HeadsetModel?) async throws -> String
+
+    struct Request: Codable {
+        let arguments: [String]
+        let replyPort: String
+    }
+
+    struct Reply: Codable {
+        let output: String
+        let code: Int32
+    }
 
     static let usage = """
         usage: W820NB <command>
@@ -21,6 +32,8 @@ enum CLI {
         """
 
     private static let connectTimeout: Duration = .seconds(25)
+    private static let replyTimeout: Duration = .seconds(60)
+    private static var portName: String? { Bundle.main.bundleIdentifier.map { "\($0).cli" } }
     private static let noiseModeNames: [String: NoiseMode] = [
         "off": .off, "anc": .noiseCancellation, "ambient": .ambientSound,
     ]
@@ -33,8 +46,9 @@ enum CLI {
 
     static func run(_ arguments: [String]) -> Never {
         if arguments == ["version"] { exit(message: Version.current, code: 0) }
-        guard let action = parse(arguments) else { exit(message: usage, code: 64) }
-        // Two apps on the same connection never get replies, so fail fast instead of timing out
+        guard parse(arguments) != nil else { exit(message: usage, code: 64) }
+        forwardToMenuBarApp(arguments)
+        // An older menu bar app without the port would leave this one without replies
         if isMenuBarAppRunning {
             exit(message: "error: quit the W820NB Settings menu bar app first", code: 4)
         }
@@ -49,8 +63,8 @@ enum CLI {
             switch state {
             case .ready:
                 Task {
-                    do { exit(message: try await action(headset, link.model), code: 0) }
-                    catch { exit(message: "error: \(error)", code: 1) }
+                    let reply = await respond(to: arguments, link: link, headset: headset)
+                    exit(message: reply.output, code: reply.code)
                 }
             case .bluetoothOff: exit(message: "error: Bluetooth is off", code: 3)
             case .unauthorized: exit(message: "error: Bluetooth access denied", code: 3)
@@ -60,6 +74,46 @@ enum CLI {
         link.start()
         RunLoop.main.run()
         exit(message: "", code: 1)
+    }
+
+    /// Menu bar app side, runs CLI commands on its own connection
+    static func serve(link: W820NBBluetoothLink, headset: W820NBHeadset, onChange: @escaping () -> Void) -> MessagePort? {
+        guard let portName else { return nil }
+        return MessagePort(name: portName) { data in
+            guard let request = try? JSONDecoder().decode(Request.self, from: data) else { return }
+            Task {
+                let reply = await respond(to: request.arguments, link: link, headset: headset)
+                if let data = try? JSONEncoder().encode(reply) { _ = MessagePort.send(data, to: request.replyPort) }
+                onChange()
+            }
+        }
+    }
+
+    /// Returns only when no menu bar app is listening
+    private static func forwardToMenuBarApp(_ arguments: [String]) {
+        guard let portName else { return }
+        let replyName = "\(portName).\(ProcessInfo.processInfo.processIdentifier)"
+        let replyPort = MessagePort(name: replyName) { data in
+            guard let reply = try? JSONDecoder().decode(Reply.self, from: data) else { return }
+            exit(message: reply.output, code: reply.code)
+        }
+        guard replyPort != nil, let request = try? JSONEncoder().encode(Request(arguments: arguments, replyPort: replyName)),
+              MessagePort.send(request, to: portName) else { return }
+        Task {
+            try? await Task.sleep(for: replyTimeout)
+            exit(message: "error: the menu bar app did not answer", code: 1)
+        }
+        withExtendedLifetime(replyPort) { RunLoop.main.run() }
+    }
+
+    private static func respond(to arguments: [String], link: W820NBBluetoothLink, headset: W820NBHeadset) async -> Reply {
+        guard let action = parse(arguments) else { return Reply(output: usage, code: 64) }
+        guard link.state == .ready else { return Reply(output: "error: headphones not connected", code: 2) }
+        do {
+            return Reply(output: try await action(headset, link.model), code: 0)
+        } catch {
+            return Reply(output: "error: \(error)", code: 1)
+        }
     }
 
     static func parse(_ arguments: [String]) -> Action? {

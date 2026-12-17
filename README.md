@@ -44,7 +44,7 @@ The app also works from a terminal. Run it through `open` so macOS applies the a
 open -W --stdout /dev/tty "/Applications/W820NB Settings.app" --args status
 ```
 
-It shows the firmware version and MAC address too. Use `--args help` to list the commands. Quit the menu bar app first, only one app can talk to the headphones at a time.
+It shows the firmware version and MAC address too. Use `--args help` to list the commands. If the menu bar app is open, commands run through it.
 
 ## Building
 
