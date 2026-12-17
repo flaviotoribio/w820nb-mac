@@ -1,8 +1,8 @@
 import AppKit
 import W820NBKit
 
-/// Run through `open --args` so the app bundle's Bluetooth permission applies.
-/// When the menu bar app is open, commands run through its connection
+/// Commands run through the menu bar app, or through a hidden copy of the app started for them,
+/// so the app's Bluetooth permission applies even when run from a terminal
 @MainActor
 enum CLI {
     typealias Action = (W820NBHeadset, HeadsetModel?) async throws -> String
@@ -31,7 +31,9 @@ enum CLI {
           prompt <0..15>
         """
 
+    static let helperArgument = "--helper"
     private static let connectTimeout: Duration = .seconds(25)
+    private static let helperStartTimeout: Duration = .seconds(10)
     private static let replyTimeout: Duration = .seconds(60)
     private static var portName: String? { Bundle.main.bundleIdentifier.map { "\($0).cli" } }
     private static let noiseModeNames: [String: NoiseMode] = [
@@ -47,34 +49,103 @@ enum CLI {
     static func run(_ arguments: [String]) -> Never {
         if arguments == ["version"] { exit(message: Version.current, code: 0) }
         guard parse(arguments) != nil else { exit(message: usage, code: 64) }
-        forwardToMenuBarApp(arguments)
-        // An older menu bar app without the port would leave this one without replies
-        if isMenuBarAppRunning {
-            exit(message: "error: quit the W820NB Settings menu bar app first", code: 4)
+        guard let portName, let request = makeRequest(arguments) else { exit(message: "error: no bundle identifier", code: 1) }
+        let replyPort = MessagePort(name: request.replyPort) { data in
+            guard let reply = try? JSONDecoder().decode(Reply.self, from: data) else { return }
+            exit(message: reply.output, code: reply.code)
         }
+        guard let replyPort, let data = try? JSONEncoder().encode(request) else { exit(message: "error: cannot open a reply port", code: 1) }
+        Task {
+            if !MessagePort.send(data, to: portName) {
+                startHelper()
+                let deadline = ContinuousClock.now + helperStartTimeout
+                while !MessagePort.send(data, to: portName) {
+                    guard ContinuousClock.now < deadline else { exit(message: "error: the app did not start", code: 1) }
+                    try? await Task.sleep(for: .milliseconds(100))
+                }
+            }
+            try? await Task.sleep(for: replyTimeout)
+            exit(message: "error: the app did not answer", code: 1)
+        }
+        withExtendedLifetime(replyPort) { RunLoop.main.run() }
+        exit(message: "", code: 1)
+    }
 
+    private static func makeRequest(_ arguments: [String]) -> Request? {
+        portName.map { Request(arguments: arguments, replyPort: "\($0).\(ProcessInfo.processInfo.processIdentifier)") }
+    }
+
+    /// No menu bar app is open, so a hidden copy of the app answers instead
+    private static func startHelper() {
+        let configuration = NSWorkspace.OpenConfiguration()
+        configuration.createsNewApplicationInstance = true
+        configuration.activates = false
+        configuration.addsToRecentItems = false
+        configuration.arguments = [helperArgument]
+        NSWorkspace.shared.openApplication(at: Bundle.main.bundleURL, configuration: configuration)
+    }
+
+    /// The hidden copy, it answers once connected and quits when nothing is left to do
+    static func runHelper() -> Never {
         let link = W820NBBluetoothLink()
         let headset = W820NBHeadset(transport: link)
         headset.identify(link)
-        Task {
-            try? await Task.sleep(for: connectTimeout)
-            exit(message: "error: headphones not found (are they connected to this Mac for audio?)", code: 2)
+        var waiting: [Request] = []
+        var running = 0
+
+        func reply(_ request: Request, _ reply: Reply) {
+            if let data = try? JSONEncoder().encode(reply) { _ = MessagePort.send(data, to: request.replyPort) }
         }
-        link.onStateChange = { state in
-            switch state {
-            case .ready:
-                Task {
-                    let reply = await respond(to: arguments, link: link, headset: headset)
-                    exit(message: reply.output, code: reply.code)
-                }
-            case .bluetoothOff: exit(message: "error: Bluetooth is off", code: 3)
-            case .unauthorized: exit(message: "error: Bluetooth access denied", code: 3)
-            default: break
+        func quitWhenIdle() {
+            Task {
+                try? await Task.sleep(for: .seconds(2))
+                if waiting.isEmpty && running == 0 { Foundation.exit(0) }
             }
         }
+        func answerWaiting() {
+            let failure: String?
+            switch link.state {
+            case .ready: failure = nil
+            case .bluetoothOff: failure = "error: Bluetooth is off"
+            case .unauthorized: failure = "error: Bluetooth access denied"
+            default: return
+            }
+            let requests = waiting
+            waiting = []
+            for request in requests {
+                if let failure {
+                    reply(request, Reply(output: failure, code: 3))
+                    continue
+                }
+                running += 1
+                Task {
+                    reply(request, await respond(to: request.arguments, link: link, headset: headset))
+                    running -= 1
+                    quitWhenIdle()
+                }
+            }
+            if failure != nil { quitWhenIdle() }
+        }
+
+        let port = portName.flatMap { name in
+            MessagePort(name: name) { data in
+                guard let request = try? JSONDecoder().decode(Request.self, from: data) else { return }
+                waiting.append(request)
+                answerWaiting()
+            }
+        }
+        guard port != nil else { Foundation.exit(1) }
+        link.onStateChange = { _ in answerWaiting() }
+        Task {
+            try? await Task.sleep(for: connectTimeout)
+            for request in waiting {
+                reply(request, Reply(output: "error: headphones not found (are they connected to this Mac for audio?)", code: 2))
+            }
+            Foundation.exit(2)
+        }
         link.start()
-        RunLoop.main.run()
-        exit(message: "", code: 1)
+        withExtendedLifetime(port) { RunLoop.main.run() }
+        Foundation.exit(1)
     }
 
     /// Menu bar app side, runs CLI commands on its own connection
@@ -88,23 +159,6 @@ enum CLI {
                 onChange()
             }
         }
-    }
-
-    /// Returns only when no menu bar app is listening
-    private static func forwardToMenuBarApp(_ arguments: [String]) {
-        guard let portName else { return }
-        let replyName = "\(portName).\(ProcessInfo.processInfo.processIdentifier)"
-        let replyPort = MessagePort(name: replyName) { data in
-            guard let reply = try? JSONDecoder().decode(Reply.self, from: data) else { return }
-            exit(message: reply.output, code: reply.code)
-        }
-        guard replyPort != nil, let request = try? JSONEncoder().encode(Request(arguments: arguments, replyPort: replyName)),
-              MessagePort.send(request, to: portName) else { return }
-        Task {
-            try? await Task.sleep(for: replyTimeout)
-            exit(message: "error: the menu bar app did not answer", code: 1)
-        }
-        withExtendedLifetime(replyPort) { RunLoop.main.run() }
     }
 
     private static func respond(to arguments: [String], link: W820NBBluetoothLink, headset: W820NBHeadset) async -> Reply {
@@ -173,12 +227,6 @@ enum CLI {
             guard supported(try await headset.features()) else { throw Failure.unsupported }
             return try await action(headset)
         }
-    }
-
-    private static var isMenuBarAppRunning: Bool {
-        guard let id = Bundle.main.bundleIdentifier else { return false }
-        return NSRunningApplication.runningApplications(withBundleIdentifier: id)
-            .contains { $0.processIdentifier != ProcessInfo.processInfo.processIdentifier }
     }
 
     static func parseButtonModes(_ list: String) -> ButtonModes? {

@@ -3,7 +3,9 @@ import AppKit
 let arguments = CommandLine.arguments.dropFirst().filter { !$0.hasPrefix("-psn") }
 
 MainActor.assumeIsolated {
-    if !arguments.isEmpty {
+    if arguments == [CLI.helperArgument] {
+        CLI.runHelper()
+    } else if !arguments.isEmpty {
         CLI.run(Array(arguments))
     }
     let controller = MenuBarController()

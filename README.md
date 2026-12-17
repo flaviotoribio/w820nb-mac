@@ -37,13 +37,13 @@ The W820NB Triple Gold works too, with the settings it reports. Anything a model
 
 ## Command line
 
-The app also works from a terminal. Run it through `open` so macOS applies the app's Bluetooth permission:
+The app also works from a terminal, whether the menu bar app is open or not:
 
 ```bash
-open -W --stdout /dev/tty "/Applications/W820NB Settings.app" --args status
+"/Applications/W820NB Settings.app/Contents/MacOS/W820NB" status
 ```
 
-It shows the firmware version and MAC address too. Use `--args help` to list the commands. If the menu bar app is open, commands run through it.
+It shows the firmware version and MAC address too. Use `help` to list the commands. For a shorter command, add `alias w820nb='"/Applications/W820NB Settings.app/Contents/MacOS/W820NB"'` to `~/.zshrc`.
 
 ## Building
 
@@ -53,7 +53,7 @@ Needs Xcode on macOS 13 or later. The build is universal (tested on Apple silico
 make [run|test|install|release|icon|clean]
 ```
 
-To release: set the version in `Sources/W820NBKit/Version.swift`, commit, then push a matching tag (`v0.2.1`). GitHub builds and publishes the zip.
+To release: set the version in `Sources/W820NBKit/Version.swift`, commit, then push a matching tag (`v0.2.2`). GitHub builds and publishes the zip.
 
 ## License
 
